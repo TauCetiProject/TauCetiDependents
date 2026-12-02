@@ -234,27 +234,60 @@ def date_added(gh, info):
     return min(dates)[:10] if dates else None
 
 
-def palomar_entries(palomar_dir):
-    """Distinct Palomar registrations whose project dependencies include Tau Ceti."""
-    found = {}
-    for f in sorted(Path(palomar_dir, "entries").glob("*.json")):
-        d = json.loads(f.read_text())
-        deps = (d.get("formalization") or {}).get("project_dependencies") or []
-        repos = [x.get("repository", "") for x in deps
-                 if x.get("name", "").lower() == "tauceti" or URL_RE.search(x.get("repository", "") + " ")]
-        if not repos:
-            continue
-        eid = d.get("id") or re.sub(r"-v\d+$", "", f.stem)
-        prev = found.get(eid)
-        if prev is None or d.get("version", 0) > prev["version"]:
-            found[eid] = {
-                "id": eid,
-                "version": d.get("version", 0),
-                "title": d.get("title") or eid,
-                "registered": d.get("first_registered_on") or (prev or {}).get("registered"),
-                "authors": [a.get("name") for a in d.get("authors", []) if a.get("name")],
-            }
-    return sorted(found.values(), key=lambda e: (e["registered"] or "", e["id"]))
+PALOMAR = "https://data.palomar-registry.org"
+
+
+def palomar_record(entry):
+    """The ledger record for one Palomar entry version, or None if it does not use Tau Ceti."""
+    deps = (entry.get("formalization") or {}).get("project_dependencies") or []
+    if not any(x.get("name", "").lower() == "tauceti" or URL_RE.search(x.get("repository", "") + " ")
+               for x in deps):
+        return None
+    return {
+        "id": entry["id"],
+        "version": entry.get("version", 0),
+        "title": entry.get("title") or entry["id"],
+        "registered": entry.get("first_registered_on"),
+        "status": entry.get("status"),
+        "authors": [a.get("name") for a in entry.get("authors", []) if a.get("name")],
+    }
+
+
+def update_palomar(gh, state):
+    """Bring the Palomar part of the ledger up to date from the public CC0 data API.
+
+    Entry versions are immutable, and the browse index gives each day's version count, so only
+    days whose count changed since the last run are read again: a few requests a day.
+    """
+    def get(path):
+        status, body, _ = gh._get(f"{PALOMAR}/{path}", accept="application/json", auth=False)
+        if status != 200:
+            raise RuntimeError(f"Palomar {path}: HTTP {status}")
+        return json.loads(body)
+
+    processed = state.setdefault("days_processed", {})
+    by_id = {e["id"]: e for e in state.get("entries", [])}
+    fetched = 0
+    for year in get("browse/index.json")["years"]:
+        for day in get(f"browse/{year['year']}.json")["days"]:
+            if processed.get(day["day"]) == day["versions"]:
+                continue
+            for page in range(day["first_page"], day["last_page"] + 1):
+                for item in get(f"browse/{day['day']}/{page}.json")["entries"]:
+                    prior = by_id.get(item["id"])
+                    if prior and prior["version"] >= item["version"]:
+                        continue
+                    record = palomar_record(get(item["path"]))
+                    fetched += 1
+                    if record:
+                        by_id[item["id"]] = record
+                    elif prior:  # a later version no longer uses Tau Ceti
+                        by_id.pop(item["id"])
+            processed[day["day"]] = day["versions"]
+    state["entries"] = sorted(by_id.values(), key=lambda e: (e["registered"] or "", e["id"]))
+    state["days_processed"] = dict(sorted(processed.items()))
+    log(f"Palomar: {len(state['entries'])} entries use Tau Ceti; read {fetched} entry versions")
+    return state
 
 
 def today():
@@ -264,7 +297,7 @@ def today():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--ledger", default="dependents.json")
-    ap.add_argument("--palomar-dir", help="checkout of PalomarRegistry/PalomarDatabase (entries/)")
+    ap.add_argument("--skip-palomar", action="store_true")
     ap.add_argument("--candidates", help="extra 'owner/repo' lines to consider (seeding)")
     ap.add_argument("--skip-search", action="store_true", help="only recheck and process --candidates")
     args = ap.parse_args()
@@ -363,8 +396,12 @@ def main():
         entry.update(kind=info["kind"], files=info["files"], last_confirmed=now,
                      stars=info["stars"], description=info["description"], archived=info["archived"])
 
-    if args.palomar_dir:
-        ledger["palomar"] = {"checked": now, "entries": palomar_entries(args.palomar_dir)}
+    if not args.skip_palomar:
+        try:
+            ledger["palomar"] = update_palomar(gh, ledger.get("palomar") or {})
+            ledger["palomar"]["checked"] = now
+        except (RuntimeError, KeyError, ValueError) as e:
+            log(f"warning: Palomar update failed, keeping the previous entries: {e}")
 
     ledger["updated"] = now
     ledger["search_failures"] = search_failures

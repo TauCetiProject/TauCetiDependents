@@ -29,16 +29,10 @@ jobs:
             https://github.com/TauCetiProject/TauCetiTools.git "$RUNNER_TEMP/tools"
           git -C "$RUNNER_TEMP/tools" sparse-checkout set tauceti_tools/assets/scripts
 
-      - name: Fetch the Palomar database entries
-        run: |
-          git clone --quiet --depth 1 --filter=blob:none --sparse \
-            https://github.com/PalomarRegistry/PalomarDatabase.git "$RUNNER_TEMP/palomar"
-          git -C "$RUNNER_TEMP/palomar" sparse-checkout set entries
-
       - name: Update the ledger
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 collect.py --ledger dependents.json --palomar-dir "$RUNNER_TEMP/palomar"
+        run: python3 collect.py --ledger dependents.json
 
       - name: Render the chart and list
         run: |

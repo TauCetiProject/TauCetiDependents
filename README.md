@@ -34,11 +34,13 @@ rebuilt from search: a repository is only marked as no longer using Tau Ceti whe
 ## Running locally
 
 ```sh
-git clone --depth 1 --filter=blob:none --sparse https://github.com/PalomarRegistry/PalomarDatabase /tmp/palomar
-git -C /tmp/palomar sparse-checkout set entries
-GITHUB_TOKEN=$(gh auth token) python3 collect.py --palomar-dir /tmp/palomar
+GITHUB_TOKEN=$(gh auth token) python3 collect.py
 python3 render.py --chart-style-dir ../TauCetiTools/tauceti_tools/assets/scripts
 ```
 
 A run costs about 10 to 20 code-search requests, a few REST requests per newly found repository,
 and two per repository rechecked; file contents come from raw.githubusercontent.com.
+
+Palomar registrations come from the registry's public CC0 data API
+(<https://data.palomar-registry.org>). Entry versions never change, and the browse index gives
+each day's version count, so a run only reads the days whose count changed since the last one.
