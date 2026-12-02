@@ -57,10 +57,11 @@ SEARCHES = [
     "TauCeti filename:lakefile.toml",
     "TauCeti filename:lakefile.lean",
 ]
-# The Actions token is throttled far harder on code search than a user token (waits of over ten
-# minutes were observed), so pace requests well under the documented limit, never sleep long on
-# one request, and stop searching after a fixed budget. The ledger only grows from search, so a
-# repository missed today is found on a later day.
+# The Actions token gets only a burst of two or three code-search requests before a lockout of
+# about twelve minutes (HTTP 429 "try again in 7xx s"). So the workflow runs hourly and each run
+# makes one query, chosen by the UTC hour: each query runs six times a day. Requests are paced,
+# never sleep long, and searching stops after a fixed budget. The ledger only grows from search,
+# so a repository a run misses is found by a later one.
 SEARCH_INTERVAL = 20
 MAX_RATE_LIMIT_SLEEP = 120
 SEARCH_BUDGET = 25 * 60
@@ -310,6 +311,8 @@ def main():
     ap.add_argument("--skip-palomar", action="store_true")
     ap.add_argument("--candidates", help="extra 'owner/repo' lines to consider (seeding)")
     ap.add_argument("--skip-search", action="store_true", help="only recheck and process --candidates")
+    ap.add_argument("--query", default="hourly",
+                    help="'all', 'hourly' (the query for the current UTC hour), or an index into SEARCHES")
     args = ap.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -326,7 +329,13 @@ def main():
     search_failures = []
     if not args.skip_search:
         deadline = time.time() + SEARCH_BUDGET
-        for q in SEARCHES:
+        if args.query == "all":
+            queries = SEARCHES
+        elif args.query == "hourly":
+            queries = [SEARCHES[dt.datetime.now(dt.timezone.utc).hour % len(SEARCHES)]]
+        else:
+            queries = [SEARCHES[int(args.query)]]
+        for q in queries:
             if time.time() > deadline:
                 log(f"warning: search budget spent; skipping {q!r}")
                 search_failures.append(q)
@@ -419,15 +428,16 @@ def main():
             log(f"warning: Palomar update failed, keeping the previous entries: {e}")
 
     ledger["updated"] = now
-    ledger["search_failures"] = search_failures
+    ledger.pop("search_failures", None)
     ledger["repos"] = dict(sorted(repos.items(), key=lambda kv: kv[0].lower()))
     ledger["rejected"] = dict(sorted(rejected.items(), key=lambda kv: kv[0].lower()))
     ledger_path.write_text(json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
     active = [r for r in repos.values() if r["status"] == "active"]
     log(f"{len(active)} active ({sum(r['kind'] == 'dependency' for r in active)} dependency), "
         f"{len(new)} candidates new this run, {gh.search_calls} search and {gh.core_calls} REST calls")
-    if search_failures and len(search_failures) == len(SEARCHES):
-        sys.exit("every code search failed")
+    if search_failures:
+        log("::warning::code search failed for " + ", ".join(search_failures)
+            + "; a later run retries it")
 
 
 if __name__ == "__main__":

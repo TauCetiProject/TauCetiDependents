@@ -10,8 +10,9 @@ behind the "Who uses Tau Ceti?" chart on the
   against Tau Ceti.
 - `collect.py` updates the ledger. `render.py` draws `site/dependents.svg` and
   `site/dependents.html` from it, in the shared chart style from TauCetiTools.
-- `.github/workflows/collect.yml` runs both daily and commits the result. The Tau Ceti `pages`
-  workflow downloads the two rendered files on each refresh.
+- `.github/workflows/collect.yml` runs both hourly and commits any change; each run makes one
+  of the four code searches. The Tau Ceti `pages` workflow downloads the two rendered files on
+  each refresh.
 
 ## How repositories are found and classified
 
@@ -38,7 +39,7 @@ GITHUB_TOKEN=$(gh auth token) python3 collect.py
 python3 render.py --chart-style-dir ../TauCetiTools/tauceti_tools/assets/scripts
 ```
 
-A run costs about 6 code-search requests, a few REST requests per newly found repository,
+A run costs one or two code-search requests (`--query all` runs every query), a few REST requests per newly found repository,
 and two per repository rechecked; file contents come from raw.githubusercontent.com.
 
 Palomar registrations come from the registry's public CC0 data API
