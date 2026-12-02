@@ -17,8 +17,8 @@ behind the "Who uses Tau Ceti?" chart on the
 
 GitHub's dependency graph does not understand Lake, so discovery uses code search for
 `TauCetiProject/TauCeti` and its former name `FormalFrontier/TauCeti` in `lake-manifest.json`,
-`lakefile.toml` and `lakefile.lean`, and for `TauCeti` in lakefiles and `import TauCeti` in Lean
-sources. Each candidate's Lake files on its default branch are then read directly:
+and for `TauCeti` in `lakefile.toml` and `lakefile.lean`. Each candidate's Lake files on its
+default branch are then read directly:
 
 - **git dependency**: a Lake file names the Tau Ceti repository as a git package;
 - **vendored copy**: no such dependency, but a lakefile builds a copy of the Tau Ceti sources.
@@ -38,7 +38,7 @@ GITHUB_TOKEN=$(gh auth token) python3 collect.py
 python3 render.py --chart-style-dir ../TauCetiTools/tauceti_tools/assets/scripts
 ```
 
-A run costs about 10 to 20 code-search requests, a few REST requests per newly found repository,
+A run costs about 6 code-search requests, a few REST requests per newly found repository,
 and two per repository rechecked; file contents come from raw.githubusercontent.com.
 
 Palomar registrations come from the registry's public CC0 data API

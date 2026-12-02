@@ -46,15 +46,24 @@ URL_RE = re.compile(r"(?i)(TauCetiProject|FormalFrontier)/TauCeti(?:\.git)?(?![A
 VENDOR_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TauCeti|«TauCeti»)(?![A-Za-z0-9_])")
 LAKE_FILE_RE = re.compile(r"(?:^|/)(lake-manifest\.json|lakefile\.toml|lakefile\.lean)$")
 
+# Four queries, about six result pages a day. The broad lakefile queries also match the
+# repository URL, so they cover the lakefile.toml and lakefile.lean dependency cases; the
+# manifest queries catch repositories whose lakefile is absent or names the package differently.
+# (`"import TauCeti" language:Lean` was tried and dropped: it matches every importing source file,
+# costs many pages, and finds vendored copies the lakefile queries already find.)
 SEARCHES = [
-    f'"{owner}/TauCeti" filename:{name}'
-    for owner in ("TauCetiProject", "FormalFrontier")
-    for name in ("lake-manifest.json", "lakefile.toml", "lakefile.lean")
-] + [
+    '"TauCetiProject/TauCeti" filename:lake-manifest.json',
+    '"FormalFrontier/TauCeti" filename:lake-manifest.json',
     "TauCeti filename:lakefile.toml",
     "TauCeti filename:lakefile.lean",
-    '"import TauCeti" language:Lean',
 ]
+# The Actions token is throttled far harder on code search than a user token (waits of over ten
+# minutes were observed), so pace requests well under the documented limit, never sleep long on
+# one request, and stop searching after a fixed budget. The ledger only grows from search, so a
+# repository missed today is found on a later day.
+SEARCH_INTERVAL = 20
+MAX_RATE_LIMIT_SLEEP = 120
+SEARCH_BUDGET = 25 * 60
 
 # The project's own repositories are not downstream users.
 EXCLUDED_OWNERS = {"taucetiproject"}
@@ -73,7 +82,7 @@ class GitHub:
         self.search_calls = 0
         self.last_search = 0.0
 
-    def _get(self, url, accept="application/vnd.github+json", auth=True):
+    def _get(self, url, accept="application/vnd.github+json", auth=True, max_sleep=900):
         headers = {"User-Agent": UA, "Accept": accept}
         if auth:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -89,8 +98,10 @@ class GitHub:
                     reset = e.headers.get("X-RateLimit-Reset")
                     wait = int(e.headers.get("Retry-After") or 0) or (
                         max(5, int(reset) - int(time.time()) + 2) if reset else 60)
+                    if wait > max_sleep:
+                        return e.code, body, e.headers
                     log(f"rate limited on {url}; sleeping {wait}s")
-                    time.sleep(min(wait, 900))
+                    time.sleep(wait)
                     continue
                 if e.code >= 500:
                     time.sleep(2 ** attempt)
@@ -119,14 +130,13 @@ class GitHub:
         """All (repo, path) hits for a code search query (at most 1000, GitHub's cap)."""
         hits = []
         for page in range(1, 11):
-            # Code search allows 10 requests a minute.
-            delay = 6.5 - (time.time() - self.last_search)
+            delay = SEARCH_INTERVAL - (time.time() - self.last_search)
             if delay > 0:
                 time.sleep(delay)
             self.last_search = time.time()
             self.search_calls += 1
             q = urllib.parse.urlencode({"q": query, "per_page": 100, "page": page})
-            status, body, _ = self._get(f"{API}/search/code?{q}")
+            status, body, _ = self._get(f"{API}/search/code?{q}", max_sleep=MAX_RATE_LIMIT_SLEEP)
             if status != 200:
                 raise RuntimeError(f"code search {query!r} page {page}: HTTP {status}: {body[:300]!r}")
             data = json.loads(body)
@@ -315,7 +325,12 @@ def main():
     candidates = set()
     search_failures = []
     if not args.skip_search:
+        deadline = time.time() + SEARCH_BUDGET
         for q in SEARCHES:
+            if time.time() > deadline:
+                log(f"warning: search budget spent; skipping {q!r}")
+                search_failures.append(q)
+                continue
             try:
                 hits = gh.search_code(q)
             except RuntimeError as e:
