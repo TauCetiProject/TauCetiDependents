@@ -2453,5 +2453,9 @@
   "checked": "2026-12-02"
  },
  "updated": "2026-12-02",
- "search_failures": []
+ "search_failures": [
+  "\"TauCetiProject/TauCeti\" filename:lake-manifest.json",
+  "\"FormalFrontier/TauCeti\" filename:lake-manifest.json",
+  "TauCeti filename:lakefile.lean"
+ ]
 }
