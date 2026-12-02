@@ -1,0 +1,44 @@
+# TauCetiDependents
+
+Who uses [Tau Ceti](https://github.com/TauCetiProject/TauCeti)? This repository keeps the record
+behind the "Who uses Tau Ceti?" chart on the
+[Tau Ceti statistics page](https://taucetiproject.github.io/TauCeti/statistics/), and the
+[full list](https://taucetiproject.github.io/TauCeti/static/dependents.html) it links to.
+
+- `dependents.json` is the ledger: every public GitHub repository found using Tau Ceti, with how it
+  uses it, when it started, and whether it still does; plus the Palomar registrations that build
+  against Tau Ceti.
+- `collect.py` updates the ledger. `render.py` draws `site/dependents.svg` and
+  `site/dependents.html` from it, in the shared chart style from TauCetiTools.
+- `.github/workflows/collect.yml` runs both daily and commits the result. The Tau Ceti `pages`
+  workflow downloads the two rendered files on each refresh.
+
+## How repositories are found and classified
+
+GitHub's dependency graph does not understand Lake, so discovery uses code search for
+`TauCetiProject/TauCeti` and its former name `FormalFrontier/TauCeti` in `lake-manifest.json`,
+`lakefile.toml` and `lakefile.lean`, and for `TauCeti` in lakefiles and `import TauCeti` in Lean
+sources. Each candidate's Lake files on its default branch are then read directly:
+
+- **git dependency**: a Lake file names the Tau Ceti repository as a git package;
+- **vendored copy**: no such dependency, but a lakefile builds a copy of the Tau Ceti sources.
+
+Forks, private repositories and the project's own repositories are excluded. The start date is the
+commit date at which the repository's matching Lake file first used Tau Ceti.
+
+Code search only covers default branches, skips most forks, and returns different results from
+day to day, so the counts are a lower bound. Because of that variability the ledger is never
+rebuilt from search: a repository is only marked as no longer using Tau Ceti when a direct check
+(about weekly) shows its Lake files no longer do, or that it is gone.
+
+## Running locally
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse https://github.com/PalomarRegistry/PalomarDatabase /tmp/palomar
+git -C /tmp/palomar sparse-checkout set entries
+GITHUB_TOKEN=$(gh auth token) python3 collect.py --palomar-dir /tmp/palomar
+python3 render.py --chart-style-dir ../TauCetiTools/tauceti_tools/assets/scripts
+```
+
+A run costs about 10 to 20 code-search requests, a few REST requests per newly found repository,
+and two per repository rechecked; file contents come from raw.githubusercontent.com.

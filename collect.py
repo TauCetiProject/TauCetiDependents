@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Update dependents.json: public GitHub repositories and Palomar registrations that use Tau Ceti.
+
+GitHub code search is the only way to discover repositories that use a Lake package, and it is
+neither complete nor repeatable: the same query can return different repositories on different
+days. The ledger therefore only grows from search. A repository leaves the "active" set only when
+a direct fetch shows its Lake files no longer mention Tau Ceti, or the repository is gone.
+
+Each repository is classified once, from the Lake files on its default branch:
+
+* ``dependency``: a lake-manifest.json, lakefile.toml or lakefile.lean names
+  TauCetiProject/TauCeti (or its former name FormalFrontier/TauCeti) as a git package.
+* ``vendored``: no such git dependency, but a lakefile builds a copy of the Tau Ceti sources
+  (a library or package named TauCeti, or modules under TauCeti).
+
+``added`` is the commit date of the earliest commit, among those touching the matching file, at
+which the file already matches (binary search over that file's history, so a dependency that was
+added, removed and re-added is dated by one of the additions).
+
+File contents are read from raw.githubusercontent.com, which does not count against the REST API
+rate limit. Code search costs one search request per result page (about 10 to 20 per run); each
+newly discovered repository costs about 3 to 6 REST requests, once.
+
+Stdlib only. Needs GITHUB_TOKEN (or GH_TOKEN) in the environment.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+API = "https://api.github.com"
+RAW = "https://raw.githubusercontent.com"
+UA = "TauCetiDependents-collector"
+
+URL_RE = re.compile(r"(?i)(TauCetiProject|FormalFrontier)/TauCeti(?:\.git)?(?![A-Za-z0-9_.-])")
+# Case-sensitive on purpose: "taucetiproject.org" cache endpoints are not uses of the library.
+VENDOR_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TauCeti|«TauCeti»)(?![A-Za-z0-9_])")
+LAKE_FILE_RE = re.compile(r"(?:^|/)(lake-manifest\.json|lakefile\.toml|lakefile\.lean)$")
+
+SEARCHES = [
+    f'"{owner}/TauCeti" filename:{name}'
+    for owner in ("TauCetiProject", "FormalFrontier")
+    for name in ("lake-manifest.json", "lakefile.toml", "lakefile.lean")
+] + [
+    "TauCeti filename:lakefile.toml",
+    "TauCeti filename:lakefile.lean",
+    '"import TauCeti" language:Lean',
+]
+
+# The project's own repositories are not downstream users.
+EXCLUDED_OWNERS = {"taucetiproject"}
+RECHECK_DAYS = 7
+MAX_LAKE_FILES = 40
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+class GitHub:
+    def __init__(self, token):
+        self.token = token
+        self.core_calls = 0
+        self.search_calls = 0
+        self.last_search = 0.0
+
+    def _get(self, url, accept="application/vnd.github+json", auth=True):
+        headers = {"User-Agent": UA, "Accept": accept}
+        if auth:
+            headers["Authorization"] = f"Bearer {self.token}"
+        for attempt in range(6):
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    return resp.status, resp.read(), resp.headers
+            except urllib.error.HTTPError as e:
+                body = e.read()
+                if e.code in (403, 429) and (e.headers.get("Retry-After")
+                                             or e.headers.get("X-RateLimit-Remaining") == "0"):
+                    reset = e.headers.get("X-RateLimit-Reset")
+                    wait = int(e.headers.get("Retry-After") or 0) or (
+                        max(5, int(reset) - int(time.time()) + 2) if reset else 60)
+                    log(f"rate limited on {url}; sleeping {wait}s")
+                    time.sleep(min(wait, 900))
+                    continue
+                if e.code >= 500:
+                    time.sleep(2 ** attempt)
+                    continue
+                return e.code, body, e.headers
+            except (urllib.error.URLError, TimeoutError) as e:
+                log(f"network error on {url}: {e}; retrying")
+                time.sleep(2 ** attempt)
+        raise RuntimeError(f"giving up on {url}")
+
+    def api(self, path):
+        self.core_calls += 1
+        status, body, _ = self._get(f"{API}/{path}")
+        if status == 200:
+            return json.loads(body)
+        if status in (404, 409, 410, 451):
+            return None
+        raise RuntimeError(f"GET {path}: HTTP {status}: {body[:200]!r}")
+
+    def raw(self, repo, ref, path):
+        url = f"{RAW}/{repo}/{ref}/{urllib.parse.quote(path)}"
+        status, body, _ = self._get(url, accept="*/*", auth=False)
+        return body.decode("utf-8", "replace") if status == 200 else None
+
+    def search_code(self, query):
+        """All (repo, path) hits for a code search query (at most 1000, GitHub's cap)."""
+        hits = []
+        for page in range(1, 11):
+            # Code search allows 10 requests a minute.
+            delay = 6.5 - (time.time() - self.last_search)
+            if delay > 0:
+                time.sleep(delay)
+            self.last_search = time.time()
+            self.search_calls += 1
+            q = urllib.parse.urlencode({"q": query, "per_page": 100, "page": page})
+            status, body, _ = self._get(f"{API}/search/code?{q}")
+            if status != 200:
+                raise RuntimeError(f"code search {query!r} page {page}: HTTP {status}: {body[:300]!r}")
+            data = json.loads(body)
+            items = data.get("items", [])
+            hits += [(i["repository"]["full_name"], i["path"]) for i in items]
+            if len(items) < 100 or page * 100 >= data.get("total_count", 0):
+                break
+        return hits
+
+
+def strip_comments(text, path):
+    if path.endswith(".toml"):
+        return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    if path.endswith(".lean"):
+        text = re.sub(r"/-.*?-/", "", text, flags=re.S)
+        return "\n".join(line.split("--", 1)[0] for line in text.splitlines())
+    return text
+
+
+def manifest_dependency(text):
+    try:
+        manifest = json.loads(text)
+    except ValueError:
+        return False
+    return any(URL_RE.search(p.get("url") or "") for p in manifest.get("packages", []))
+
+
+def classify_file(text, path):
+    """'dependency', 'vendored' or None for one Lake file's contents."""
+    if text is None:
+        return None
+    if path.endswith("lake-manifest.json"):
+        return "dependency" if manifest_dependency(text) else None
+    code = strip_comments(text, path)
+    if URL_RE.search(code):
+        return "dependency"
+    if VENDOR_RE.search(code):
+        return "vendored"
+    return None
+
+
+RANK = {"dependency": 2, "vendored": 1, None: 0}
+
+
+def inspect_repo(gh, repo):
+    """Current state of a repository: metadata plus which Lake files use Tau Ceti and how."""
+    meta = gh.api(f"repos/{repo}")
+    if meta is None:
+        return {"gone": True}
+    full = meta["full_name"]
+    info = {
+        "gone": False,
+        "repo": full,
+        "fork": meta.get("fork", False),
+        "private": meta.get("private", False),
+        "archived": meta.get("archived", False),
+        "stars": meta.get("stargazers_count", 0),
+        "description": meta.get("description") or "",
+        "default_branch": meta.get("default_branch"),
+        "files": {},
+    }
+    branch = info["default_branch"]
+    tree = gh.api(f"repos/{full}/git/trees/{urllib.parse.quote(branch)}?recursive=1") if branch else None
+    paths = [t["path"] for t in (tree or {}).get("tree", [])
+             if t.get("type") == "blob" and LAKE_FILE_RE.search(t["path"])
+             and "/.lake/" not in "/" + t["path"]]
+    for path in sorted(paths, key=lambda p: (p.count("/"), p))[:MAX_LAKE_FILES]:
+        kind = classify_file(gh.raw(full, branch, path), path)
+        if kind:
+            info["files"][path] = kind
+    kinds = set(info["files"].values())
+    info["kind"] = "dependency" if "dependency" in kinds else ("vendored" if kinds else None)
+    return info
+
+
+def first_matching_commit(gh, repo, path, kind):
+    """Commit date of the earliest commit touching `path` at which it already has `kind`."""
+    commits = []
+    for page in range(1, 31):
+        batch = gh.api(f"repos/{repo}/commits?" + urllib.parse.urlencode(
+            {"path": path, "per_page": 100, "page": page})) or []
+        commits += batch
+        if len(batch) < 100:
+            break
+    if not commits:
+        return None
+    commits.reverse()  # oldest first; the newest is known to match
+    matches = lambda c: RANK[classify_file(gh.raw(repo, c["sha"], path), path)] >= RANK[kind]
+    lo, hi = 0, len(commits) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if matches(commits[mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    c = commits[lo]["commit"]
+    return (c.get("committer") or c.get("author") or {}).get("date")
+
+
+def date_added(gh, info):
+    kind = info["kind"]
+    dates = [first_matching_commit(gh, info["repo"], path, kind)
+             for path, k in info["files"].items() if k == kind]
+    dates = [d for d in dates if d]
+    return min(dates)[:10] if dates else None
+
+
+def palomar_entries(palomar_dir):
+    """Distinct Palomar registrations whose project dependencies include Tau Ceti."""
+    found = {}
+    for f in sorted(Path(palomar_dir, "entries").glob("*.json")):
+        d = json.loads(f.read_text())
+        deps = (d.get("formalization") or {}).get("project_dependencies") or []
+        repos = [x.get("repository", "") for x in deps
+                 if x.get("name", "").lower() == "tauceti" or URL_RE.search(x.get("repository", "") + " ")]
+        if not repos:
+            continue
+        eid = d.get("id") or re.sub(r"-v\d+$", "", f.stem)
+        prev = found.get(eid)
+        if prev is None or d.get("version", 0) > prev["version"]:
+            found[eid] = {
+                "id": eid,
+                "version": d.get("version", 0),
+                "title": d.get("title") or eid,
+                "registered": d.get("first_registered_on") or (prev or {}).get("registered"),
+                "authors": [a.get("name") for a in d.get("authors", []) if a.get("name")],
+            }
+    return sorted(found.values(), key=lambda e: (e["registered"] or "", e["id"]))
+
+
+def today():
+    return dt.datetime.now(dt.timezone.utc).date().isoformat()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--ledger", default="dependents.json")
+    ap.add_argument("--palomar-dir", help="checkout of PalomarRegistry/PalomarDatabase (entries/)")
+    ap.add_argument("--candidates", help="extra 'owner/repo' lines to consider (seeding)")
+    ap.add_argument("--skip-search", action="store_true", help="only recheck and process --candidates")
+    args = ap.parse_args()
+
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if not token:
+        sys.exit("GITHUB_TOKEN or GH_TOKEN must be set")
+    gh = GitHub(token)
+    ledger_path = Path(args.ledger)
+    ledger = json.loads(ledger_path.read_text()) if ledger_path.exists() else {}
+    ledger.setdefault("schema", 1)
+    repos = ledger.setdefault("repos", {})
+    now = today()
+
+    candidates = set()
+    search_failures = []
+    if not args.skip_search:
+        for q in SEARCHES:
+            try:
+                hits = gh.search_code(q)
+            except RuntimeError as e:
+                log(f"warning: {e}")
+                search_failures.append(q)
+                continue
+            log(f"{q}: {len(hits)} hits")
+            candidates |= {r for r, _ in hits}
+    if args.candidates:
+        candidates |= {l.strip() for l in Path(args.candidates).read_text().splitlines() if l.strip()}
+    known_lower = {k.lower(): k for k in repos}
+    candidates = {c for c in candidates if c.split("/")[0].lower() not in EXCLUDED_OWNERS}
+
+    # Newly discovered repositories. Rejections are remembered so the same search hits do not
+    # cost requests every day, and retried after RECHECK_DAYS in case the repository changes.
+    stale_before = (dt.date.fromisoformat(now) - dt.timedelta(days=RECHECK_DAYS)).isoformat()
+    rejected = ledger.setdefault("rejected", {})
+    rejected_lower = {k.lower(): v for k, v in rejected.items()}
+    new = sorted(c for c in candidates if c.lower() not in known_lower)
+    for repo in new:
+        prior = rejected_lower.get(repo.lower())
+        if prior and prior["checked"] > stale_before:
+            continue
+        info = inspect_repo(gh, repo)
+        if info["gone"]:
+            reason = "gone"
+        elif info["fork"]:
+            reason = "fork"
+        elif info["private"]:
+            reason = "private"
+        elif info["repo"].split("/")[0].lower() in EXCLUDED_OWNERS:
+            reason = "project repository"
+        elif not info["kind"]:
+            reason = "no Lake file uses Tau Ceti"
+        else:
+            reason = None
+        if reason:
+            rejected[repo] = {"checked": now, "reason": reason}
+            continue
+        if info["repo"] in repos:  # a renamed repository found under its old name
+            continue
+        added = date_added(gh, info) or now
+        repos[info["repo"]] = {
+            "kind": info["kind"],
+            "files": info["files"],
+            "added": added,
+            "first_seen": now,
+            "last_confirmed": now,
+            "status": "active",
+            "stars": info["stars"],
+            "description": info["description"],
+            "archived": info["archived"],
+        }
+        rejected.pop(repo, None)
+        log(f"new {info['kind']}: {info['repo']} (added {added})")
+
+    # Recheck the oldest confirmations so drops and renames are noticed within about a week.
+    for repo in list(repos):
+        entry = repos[repo]
+        checked = entry.get("dropped_checked", "") if entry["status"] == "dropped" else entry["last_confirmed"]
+        if checked > stale_before:
+            continue
+        info = inspect_repo(gh, repo)
+        if info["gone"] or info.get("private") or not info["kind"]:
+            if entry["status"] != "dropped":
+                entry["status"] = "dropped"
+                entry["dropped_on"] = now
+                log(f"dropped: {repo}")
+            entry["dropped_checked"] = now
+            continue
+        if info["repo"] != repo:  # renamed
+            repos[info["repo"]] = repos.pop(repo)
+            entry = repos[info["repo"]]
+        if entry["status"] == "dropped":
+            entry["status"] = "active"
+            entry.pop("dropped_on", None)
+            entry.pop("dropped_checked", None)
+        entry.update(kind=info["kind"], files=info["files"], last_confirmed=now,
+                     stars=info["stars"], description=info["description"], archived=info["archived"])
+
+    if args.palomar_dir:
+        ledger["palomar"] = {"checked": now, "entries": palomar_entries(args.palomar_dir)}
+
+    ledger["updated"] = now
+    ledger["search_failures"] = search_failures
+    ledger["repos"] = dict(sorted(repos.items(), key=lambda kv: kv[0].lower()))
+    ledger["rejected"] = dict(sorted(rejected.items(), key=lambda kv: kv[0].lower()))
+    ledger_path.write_text(json.dumps(ledger, indent=1, ensure_ascii=False) + "\n")
+    active = [r for r in repos.values() if r["status"] == "active"]
+    log(f"{len(active)} active ({sum(r['kind'] == 'dependency' for r in active)} dependency), "
+        f"{len(new)} candidates new this run, {gh.search_calls} search and {gh.core_calls} REST calls")
+    if search_failures and len(search_failures) == len(SEARCHES):
+        sys.exit("every code search failed")
+
+
+if __name__ == "__main__":
+    main()

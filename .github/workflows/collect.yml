@@ -1,0 +1,58 @@
+name: Collect
+
+# Daily: discover repositories and Palomar registrations that use Tau Ceti, update
+# dependents.json, re-render site/dependents.{svg,html}, and commit the result to main.
+# The Tau Ceti site's pages workflow downloads the rendered files on each refresh.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the shared chart style
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse \
+            https://github.com/TauCetiProject/TauCetiTools.git "$RUNNER_TEMP/tools"
+          git -C "$RUNNER_TEMP/tools" sparse-checkout set tauceti_tools/assets/scripts
+
+      - name: Fetch the Palomar database entries
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse \
+            https://github.com/PalomarRegistry/PalomarDatabase.git "$RUNNER_TEMP/palomar"
+          git -C "$RUNNER_TEMP/palomar" sparse-checkout set entries
+
+      - name: Update the ledger
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 collect.py --ledger dependents.json --palomar-dir "$RUNNER_TEMP/palomar"
+
+      - name: Render the chart and list
+        run: |
+          python3 render.py --ledger dependents.json \
+            --chart-style-dir "$RUNNER_TEMP/tools/tauceti_tools/assets/scripts" --out-dir site
+
+      - name: Commit changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dependents.json site
+          if git diff --cached --quiet; then
+            echo "No changes."
+          else
+            git commit --quiet -m "chore: update dependents ($(date -u +%F))"
+            git push --quiet
+          fi
