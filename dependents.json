@@ -827,6 +827,20 @@
    "description": "A quartic lower bound for Hilbert numbers via nested hyperbolic limit cycles in planar polynomial vector fields (Hilbert's 16th problem): preprint and reproducibility code.",
    "archived": false
   },
+  "h-lu/hilbert-numbers-single-edge-quartic-lower-bound": {
+   "kind": "dependency",
+   "files": {
+    "formalization/lake-manifest.json": "dependency",
+    "formalization/lakefile.toml": "dependency"
+   },
+   "added": "2026-12-04",
+   "first_seen": "2026-12-04",
+   "last_confirmed": "2026-12-04",
+   "status": "active",
+   "stars": 0,
+   "description": "A quartic lower bound for Hilbert numbers via single-edge nested hyperbolic limit cycles. Theorem 1.1 is formalized and kernel-checked in Lean 4.",
+   "archived": false
+  },
   "HongruZhao/KLS500": {
    "kind": "vendored",
    "files": {
@@ -1782,6 +1796,20 @@
    "description": "Lean 4 companion to The Basic Theory of Clifford-Bianchi Groups for Hyperbolic n-Space",
    "archived": false
   },
+  "tdupu/distributed-secure-supersingular-lean": {
+   "kind": "dependency",
+   "files": {
+    "lake-manifest.json": "dependency",
+    "lakefile.toml": "dependency"
+   },
+   "added": "2026-12-03",
+   "first_seen": "2026-12-04",
+   "last_confirmed": "2026-12-04",
+   "status": "active",
+   "stars": 2,
+   "description": "",
+   "archived": false
+  },
   "teorth/heegner-stark": {
    "kind": "dependency",
    "files": {
@@ -2012,6 +2040,20 @@
    "description": "Mathematical results checked in Lean 4 with Mathlib",
    "archived": false
   },
+  "Xinze-Li-Moqian/free-boundary-min-max": {
+   "kind": "dependency",
+   "files": {
+    "lean/lake-manifest.json": "dependency",
+    "lean/lakefile.toml": "dependency"
+   },
+   "added": "2026-12-04",
+   "first_seen": "2026-12-04",
+   "last_confirmed": "2026-12-04",
+   "status": "active",
+   "stars": 0,
+   "description": "Free Boundary Min-Max Theory in Complete Riemannian Manifolds, by Xinze Li. Manuscript and web reader.",
+   "archived": false
+  },
   "Yuchenian/vortexable-laughlin-gap": {
    "kind": "dependency",
    "files": {
@@ -2233,18 +2275,19 @@
    "2026-11-19": 37,
    "2026-11-20": 28,
    "2026-11-21": 23,
-   "2026-11-22": 52,
+   "2026-11-22": 53,
    "2026-11-23": 40,
    "2026-11-24": 25,
    "2026-11-25": 7,
    "2026-11-26": 72,
    "2026-11-27": 95,
-   "2026-11-28": 120,
+   "2026-11-28": 121,
    "2026-11-29": 147,
    "2026-11-30": 47,
    "2026-12-01": 1,
    "2026-12-02": 10,
-   "2026-12-03": 114
+   "2026-12-03": 123,
+   "2026-12-04": 39
   },
   "entries": [
    {
@@ -2462,7 +2505,7 @@
     ]
    }
   ],
-  "checked": "2026-12-03"
+  "checked": "2026-12-04"
  },
- "updated": "2026-12-03"
+ "updated": "2026-12-04"
 }
