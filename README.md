@@ -2,8 +2,8 @@
 
 Who uses [Tau Ceti](https://github.com/TauCetiProject/TauCeti)? This repository keeps the record
 behind the "Who uses Tau Ceti?" chart on the
-[Tau Ceti statistics page](https://taucetiproject.github.io/TauCeti/statistics/), and the
-[full list](https://taucetiproject.github.io/TauCeti/static/dependents.html) it links to.
+[Tau Ceti growth page](https://taucetiproject.org/growth.html), and the
+[full list](https://taucetiproject.org/users.html) it links to.
 
 - `dependents.json` is the ledger: every public GitHub repository found using Tau Ceti, with how it
   uses it, when it started, and whether it still does; plus the Palomar registrations that build
@@ -11,8 +11,9 @@ behind the "Who uses Tau Ceti?" chart on the
 - `collect.py` updates the ledger. `render.py` draws `site/dependents.svg` and
   `site/dependents.html` from it, in the shared chart style from TauCetiTools.
 - `.github/workflows/collect.yml` runs both hourly and commits any change; each run makes one
-  of the four code searches. The Tau Ceti `pages` workflow downloads the two rendered files on
-  each refresh.
+  of the four code searches. The taucetiproject.org build (TauCetiProject/TauCetiWebsite) reads
+  `dependents.json` on each three-hourly deploy and draws the chart and list itself; the rendered
+  files in `site/` are a standalone preview.
 
 ## How repositories are found and classified
 
