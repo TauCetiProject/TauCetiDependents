@@ -227,6 +227,20 @@
    "description": "",
    "archived": false
   },
+  "BennyAvelin/EyringKramersFormal": {
+   "kind": "dependency",
+   "files": {
+    "lake-manifest.json": "dependency",
+    "lakefile.toml": "dependency"
+   },
+   "added": "2026-12-04",
+   "first_seen": "2026-12-05",
+   "last_confirmed": "2026-12-05",
+   "status": "active",
+   "stars": 0,
+   "description": "Lean 4 formalization of sharp Eyring–Kramers asymptotics: capacity and mean hitting time expansions to every order",
+   "archived": false
+  },
   "bjbraams/lean-CA": {
    "kind": "dependency",
    "files": {
@@ -1865,6 +1879,20 @@
    "description": "",
    "archived": false
   },
+  "tomhutchcroft/perclib": {
+   "kind": "dependency",
+   "files": {
+    "lake-manifest.json": "dependency",
+    "lakefile.toml": "dependency"
+   },
+   "added": "2026-12-04",
+   "first_seen": "2026-12-05",
+   "last_confirmed": "2026-12-05",
+   "status": "active",
+   "stars": 0,
+   "description": "",
+   "archived": false
+  },
   "ToukoUrsin/artin-primitive-roots": {
    "kind": "dependency",
    "files": {
@@ -2292,7 +2320,7 @@
    "2026-11-23": 40,
    "2026-11-24": 25,
    "2026-11-25": 7,
-   "2026-11-26": 72,
+   "2026-11-26": 73,
    "2026-11-27": 95,
    "2026-11-28": 122,
    "2026-11-29": 147,
@@ -2300,7 +2328,8 @@
    "2026-12-01": 1,
    "2026-12-02": 10,
    "2026-12-03": 123,
-   "2026-12-04": 81
+   "2026-12-04": 96,
+   "2026-12-05": 12
   },
   "entries": [
    {
@@ -2516,9 +2545,19 @@
     "authors": [
      "David Roe"
     ]
+   },
+   {
+    "id": "PALOMAR-2026-12-04-000094",
+    "version": 1,
+    "title": "Balanced semiprimes in short intervals and Erdős problem 462",
+    "registered": "2026-12-04",
+    "status": "registered",
+    "authors": [
+     "Adam Henriksson"
+    ]
    }
   ],
-  "checked": "2026-12-04"
+  "checked": "2026-12-05"
  },
- "updated": "2026-12-04"
+ "updated": "2026-12-05"
 }
