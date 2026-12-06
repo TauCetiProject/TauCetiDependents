@@ -979,6 +979,20 @@
    "description": "Independent comparator verification: the uniform-constant Erdős unit-distance conjecture is false (Alpöge 2026, formalized)",
    "archived": false
   },
+  "kim-em/exotic-s4": {
+   "kind": "dependency",
+   "files": {
+    "lake-manifest.json": "dependency",
+    "lakefile.toml": "dependency"
+   },
+   "added": "2026-12-05",
+   "first_seen": "2026-12-06",
+   "last_confirmed": "2026-12-06",
+   "status": "active",
+   "stars": 2,
+   "description": "Racing to a Lean formalization of the claimed Khovanov-homology disproof of the smooth 4D Poincaré conjecture",
+   "archived": false
+  },
   "kim-em/hex-dev": {
    "kind": "dependency",
    "files": {
@@ -1740,6 +1754,19 @@
    "description": "Attempts to use Lean and AI to build theories that enable designing stellarators and showing stability of plasmas",
    "archived": false
   },
+  "sulmone/ai-research": {
+   "kind": "dependency",
+   "files": {
+    "elliptic-interval-sums/code/lakefile.toml": "dependency"
+   },
+   "added": "2026-12-06",
+   "first_seen": "2026-12-06",
+   "last_confirmed": "2026-12-06",
+   "status": "active",
+   "stars": 1,
+   "description": "",
+   "archived": false
+  },
   "Sumuji-zkdwn/primitive-lean": {
    "kind": "dependency",
    "files": {
@@ -2053,6 +2080,20 @@
    "description": "Conditional Lean 4 formalization of E. Markman, Cycles on abelian 2n-folds of Weil type from secant sheaves on abelian n-folds (arXiv:2502.03415)",
    "archived": false
   },
+  "Wanshuiquan/agentic-rv": {
+   "kind": "vendored",
+   "files": {
+    "formalization/formalization-final/lakefile.toml": "vendored",
+    "formalization/formalization-try/lakefile.toml": "vendored"
+   },
+   "added": "2026-12-05",
+   "first_seen": "2026-12-06",
+   "last_confirmed": "2026-12-06",
+   "status": "active",
+   "stars": 0,
+   "description": "",
+   "archived": false
+  },
   "WHY-Op109/GLCinLean": {
    "kind": "dependency",
    "files": {
@@ -2151,6 +2192,10 @@
   },
   "eiKeViN/lean-lab": {
    "checked": "2026-12-02",
+   "reason": "no Lake file uses Tau Ceti"
+  },
+  "google-deepmind/formal-papers": {
+   "checked": "2026-12-06",
    "reason": "no Lake file uses Tau Ceti"
   },
   "harrytong/rh-verification": {
@@ -2316,7 +2361,7 @@
    "2026-11-19": 37,
    "2026-11-20": 29,
    "2026-11-21": 23,
-   "2026-11-22": 54,
+   "2026-11-22": 55,
    "2026-11-23": 40,
    "2026-11-24": 25,
    "2026-11-25": 7,
@@ -2327,9 +2372,10 @@
    "2026-11-30": 48,
    "2026-12-01": 1,
    "2026-12-02": 10,
-   "2026-12-03": 125,
+   "2026-12-03": 126,
    "2026-12-04": 96,
-   "2026-12-05": 83
+   "2026-12-05": 99,
+   "2026-12-06": 8
   },
   "entries": [
    {
@@ -2557,7 +2603,7 @@
     ]
    }
   ],
-  "checked": "2026-12-05"
+  "checked": "2026-12-06"
  },
- "updated": "2026-12-05"
+ "updated": "2026-12-06"
 }
