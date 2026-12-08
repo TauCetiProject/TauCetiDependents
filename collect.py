@@ -147,7 +147,13 @@ class GitHub:
             self.last_search = time.time()
             self.search_calls += 1
             q = urllib.parse.urlencode({"q": query, "per_page": 100, "page": page})
-            status, body, _ = self._get(f"{API}/search/code?{q}", max_sleep=MAX_RATE_LIMIT_SLEEP)
+            try:
+                status, body, _ = self._get(f"{API}/search/code?{q}", max_sleep=MAX_RATE_LIMIT_SLEEP)
+            except RuntimeError as e:
+                log(f"warning: code search {query!r} page {page}: {e}")
+                return hits, page
+            if status == 401:  # an expired or revoked token: fail the job loudly
+                raise RuntimeError(f"code search: HTTP 401: {body[:300]!r}")
             if status != 200:
                 log(f"warning: code search {query!r} page {page}: HTTP {status}: {body[:300]!r}")
                 return hits, page
@@ -198,7 +204,8 @@ def inspect_repo(gh, repo, hint_paths=()):
 
     The root Lake files and `hint_paths` (code search hits, previously matching files) are always
     read. Other Lake files are found from the git tree. For large repositories GitHub truncates
-    that tree, so `complete` is False and a negative answer is not to be trusted."""
+    that tree, and at most MAX_LAKE_FILES files are read; in either case `complete` is False and
+    a negative answer is not to be trusted."""
     meta = gh.api(f"repos/{repo}")
     if meta is None:
         return {"gone": True}
@@ -216,13 +223,14 @@ def inspect_repo(gh, repo, hint_paths=()):
     }
     branch = info["default_branch"]
     tree = gh.api(f"repos/{full}/git/trees/{urllib.parse.quote(branch)}?recursive=1") if branch else None
-    info["complete"] = bool(tree) and not tree.get("truncated", False)
     tree_paths = [t["path"] for t in (tree or {}).get("tree", [])
                   if t.get("type") == "blob" and LAKE_FILE_RE.search(t["path"])]
     direct = list(ROOT_LAKE_FILES) + sorted(set(hint_paths) - set(ROOT_LAKE_FILES))
     rest = sorted(set(tree_paths) - set(direct), key=lambda p: (p.count("/"), p))
-    paths = [p for p in direct + rest
-             if LAKE_FILE_RE.search(p) and "/.lake/" not in "/" + p][:MAX_LAKE_FILES]
+    paths = [p for p in direct + rest if LAKE_FILE_RE.search(p) and "/.lake/" not in "/" + p]
+    # An empty repository (HTTP 409) has no tree; only truncation or the cap leaves files unread.
+    info["complete"] = not (tree and tree.get("truncated", False)) and len(paths) <= MAX_LAKE_FILES
+    paths = paths[:MAX_LAKE_FILES]
     for path in paths if branch else []:
         kind = classify_file(gh.raw(full, branch, path), path)
         if kind:
@@ -348,11 +356,11 @@ def main():
     search_failures = []
     if not args.skip_search:
         deadline = time.time() + SEARCH_BUDGET
-        rotation = ledger.setdefault("search", {"next": 0, "page": 1})
+        rotation = ledger.get("search") or {}
         if args.query == "all":
             queries = [(i, 1) for i in range(len(SEARCHES))]
         elif args.query == "next":
-            queries = [(rotation["next"] % len(SEARCHES), rotation.get("page", 1))]
+            queries = [(rotation.get("next", 0) % len(SEARCHES), rotation.get("page", 1))]
         else:
             queries = [(int(args.query), 1)]
         for i, first_page in queries:
@@ -402,10 +410,10 @@ def main():
         elif info["repo"].split("/")[0].lower() in EXCLUDED_OWNERS:
             reason = "project repository"
         elif not info["kind"] and not info["complete"]:
-            # A truncated tree may hide the Lake file that matched; do not remember a rejection,
-            # so the repository is inspected again the next time search finds it.
+            # A truncated tree or the file cap may hide the Lake file that matched; do not remember
+            # a rejection, so the repository is inspected again the next time search finds it.
             rejected.pop(repo, None)
-            log(f"inconclusive (truncated tree, no Tau Ceti in {repo}'s root or search-hit Lake files)")
+            log(f"inconclusive (truncated tree or too many Lake files, no Tau Ceti in {repo}'s root or search-hit Lake files)")
             continue
         elif not info["kind"]:
             reason = "no Lake file uses Tau Ceti"
@@ -415,6 +423,7 @@ def main():
             rejected[repo] = {"checked": now, "reason": reason, "method": INSPECT_METHOD}
             continue
         if info["repo"] in repos:  # a renamed repository found under its old name
+            rejected.pop(repo, None)
             continue
         added = date_added(gh, info) or now
         repos[info["repo"]] = {
@@ -435,12 +444,15 @@ def main():
     for repo in list(repos):
         entry = repos[repo]
         checked = entry.get("dropped_checked", "") if entry["status"] == "dropped" else entry["last_confirmed"]
+        checked = max(checked, entry.get("inconclusive_checked", ""))
         if checked > stale_before:
             continue
         info = inspect_repo(gh, repo, entry.get("files", {}).keys())
         if not info["gone"] and not info.get("private") and not info["kind"] and not info["complete"]:
-            log(f"inconclusive recheck (truncated tree): {repo}; keeping it")
+            log(f"inconclusive recheck (truncated tree or too many Lake files): {repo}; keeping it")
+            entry["inconclusive_checked"] = now
             continue
+        entry.pop("inconclusive_checked", None)
         if info["gone"] or info.get("private") or not info["kind"]:
             if entry["status"] != "dropped":
                 entry["status"] = "dropped"
