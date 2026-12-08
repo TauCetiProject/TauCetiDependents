@@ -2,8 +2,10 @@ name: Collect
 
 # Hourly: discover repositories and Palomar registrations that use Tau Ceti, update
 # dependents.json, re-render site/dependents.{svg,html}, and commit any change to main.
-# Each run makes one of the four code searches (by UTC hour), because the Actions token is
-# locked out of code search for about twelve minutes after a short burst; see collect.py.
+# Each run makes the next of the four code searches in the ledger's rotation, resuming a search
+# the rate limit cut off; see collect.py. Code search uses the DEPENDENTS_SEARCH_TOKEN secret
+# (a fine-grained token with public read access) when it is set: the Actions token is locked out
+# of code search for about twelve minutes after a short burst.
 # The Tau Ceti site's pages workflow downloads the rendered files on each refresh.
 
 on:
@@ -33,7 +35,7 @@ jobs:
 
       - name: Update the ledger
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.DEPENDENTS_SEARCH_TOKEN || github.token }}
         run: python3 collect.py --ledger dependents.json
 
       - name: Render the chart and list
