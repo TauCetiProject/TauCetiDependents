@@ -755,6 +755,20 @@
    "description": "Verso Blueprint for leanprover-community/riemann-hypothesis (https://x80.org/rh-bp/)",
    "archived": false
   },
+  "Erotemic/shufflemath": {
+   "kind": "dependency",
+   "files": {
+    "lake-manifest.json": "dependency",
+    "lakefile.lean": "dependency"
+   },
+   "added": "2026-12-05",
+   "first_seen": "2026-12-08",
+   "last_confirmed": "2026-12-08",
+   "status": "active",
+   "stars": 0,
+   "description": "A literature review and formalization of models and theorems about shuffling decks of cards.",
+   "archived": false
+  },
   "Fedor-Popov/Lean_VOA": {
    "kind": "dependency",
    "files": {
@@ -2375,8 +2389,9 @@
    "2026-12-03": 127,
    "2026-12-04": 96,
    "2026-12-05": 100,
-   "2026-12-06": 87,
-   "2026-12-07": 39
+   "2026-12-06": 88,
+   "2026-12-07": 64,
+   "2026-12-08": 17
   },
   "entries": [
    {
@@ -2604,7 +2619,7 @@
     ]
    }
   ],
-  "checked": "2026-12-07"
+  "checked": "2026-12-08"
  },
- "updated": "2026-12-07"
+ "updated": "2026-12-08"
 }
