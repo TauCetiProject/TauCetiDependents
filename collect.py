@@ -46,7 +46,7 @@ URL_RE = re.compile(r"(?i)(TauCetiProject|FormalFrontier)/TauCeti(?:\.git)?(?![A
 VENDOR_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TauCeti|«TauCeti»)(?![A-Za-z0-9_])")
 LAKE_FILE_RE = re.compile(r"(?:^|/)(lake-manifest\.json|lakefile\.toml|lakefile\.lean)$")
 
-# Four queries, about six result pages a day. The broad lakefile queries also match the
+# Four queries, run in rotation. The broad lakefile queries also match the
 # repository URL, so they cover the lakefile.toml and lakefile.lean dependency cases; the
 # manifest queries catch repositories whose lakefile is absent or names the package differently.
 # (`"import TauCeti" language:Lean` was tried and dropped: it matches every importing source file,
@@ -58,10 +58,12 @@ SEARCHES = [
     "TauCeti filename:lakefile.lean",
 ]
 # The Actions token gets only a burst of two or three code-search requests before a lockout of
-# about twelve minutes (HTTP 429 "try again in 7xx s"). So the workflow runs hourly and each run
-# makes one query, chosen by the UTC hour: each query runs six times a day. Requests are paced,
-# never sleep long, and searching stops after a fixed budget. The ledger only grows from search,
-# so a repository a run misses is found by a later one.
+# about twelve minutes (HTTP 429 "try again in 7xx s"); a personal or app token does much better.
+# Each run makes one query. The ledger's "search" record says which query and result page come
+# next, so the queries take turns however many scheduled runs GitHub drops, and a query cut off
+# by the rate limit resumes at the page it reached. Requests are paced, never sleep long, and
+# searching stops after a fixed budget. The ledger only grows from search, so a repository a run
+# misses is found by a later one.
 SEARCH_INTERVAL = 20
 MAX_RATE_LIMIT_SLEEP = 120
 SEARCH_BUDGET = 25 * 60
@@ -70,6 +72,10 @@ SEARCH_BUDGET = 25 * 60
 EXCLUDED_OWNERS = {"taucetiproject"}
 RECHECK_DAYS = 7
 MAX_LAKE_FILES = 40
+ROOT_LAKE_FILES = ("lake-manifest.json", "lakefile.toml", "lakefile.lean")
+# Rejections recorded before inspection read the root Lake files and the search-hit paths directly
+# (method 1) may be wrong for large repositories, so they are inspected again.
+INSPECT_METHOD = 2
 
 
 def log(msg):
@@ -127,25 +133,36 @@ class GitHub:
         status, body, _ = self._get(url, accept="*/*", auth=False)
         return body.decode("utf-8", "replace") if status == 200 else None
 
-    def search_code(self, query):
-        """All (repo, path) hits for a code search query (at most 1000, GitHub's cap)."""
+    def search_code(self, query, first_page=1):
+        """(hits, next_page) for a code search query, starting at `first_page`.
+
+        `hits` is a list of (repo, path) pairs (GitHub caps a query at 1000 results). `next_page`
+        is None when the query finished; otherwise it is the page at which a request failed, and
+        the hits from the pages before it are still returned."""
         hits = []
-        for page in range(1, 11):
+        for page in range(first_page, 11):
             delay = SEARCH_INTERVAL - (time.time() - self.last_search)
             if delay > 0:
                 time.sleep(delay)
             self.last_search = time.time()
             self.search_calls += 1
             q = urllib.parse.urlencode({"q": query, "per_page": 100, "page": page})
-            status, body, _ = self._get(f"{API}/search/code?{q}", max_sleep=MAX_RATE_LIMIT_SLEEP)
+            try:
+                status, body, _ = self._get(f"{API}/search/code?{q}", max_sleep=MAX_RATE_LIMIT_SLEEP)
+            except RuntimeError as e:
+                log(f"warning: code search {query!r} page {page}: {e}")
+                return hits, page
+            if status == 401:  # an expired or revoked token: fail the job loudly
+                raise RuntimeError(f"code search: HTTP 401: {body[:300]!r}")
             if status != 200:
-                raise RuntimeError(f"code search {query!r} page {page}: HTTP {status}: {body[:300]!r}")
+                log(f"warning: code search {query!r} page {page}: HTTP {status}: {body[:300]!r}")
+                return hits, page
             data = json.loads(body)
             items = data.get("items", [])
             hits += [(i["repository"]["full_name"], i["path"]) for i in items]
             if len(items) < 100 or page * 100 >= data.get("total_count", 0):
                 break
-        return hits
+        return hits, None
 
 
 def strip_comments(text, path):
@@ -182,8 +199,13 @@ def classify_file(text, path):
 RANK = {"dependency": 2, "vendored": 1, None: 0}
 
 
-def inspect_repo(gh, repo):
-    """Current state of a repository: metadata plus which Lake files use Tau Ceti and how."""
+def inspect_repo(gh, repo, hint_paths=()):
+    """Current state of a repository: metadata plus which Lake files use Tau Ceti and how.
+
+    The root Lake files and `hint_paths` (code search hits, previously matching files) are always
+    read. Other Lake files are found from the git tree. For large repositories GitHub truncates
+    that tree, and at most MAX_LAKE_FILES files are read; in either case `complete` is False and
+    a negative answer is not to be trusted."""
     meta = gh.api(f"repos/{repo}")
     if meta is None:
         return {"gone": True}
@@ -201,10 +223,15 @@ def inspect_repo(gh, repo):
     }
     branch = info["default_branch"]
     tree = gh.api(f"repos/{full}/git/trees/{urllib.parse.quote(branch)}?recursive=1") if branch else None
-    paths = [t["path"] for t in (tree or {}).get("tree", [])
-             if t.get("type") == "blob" and LAKE_FILE_RE.search(t["path"])
-             and "/.lake/" not in "/" + t["path"]]
-    for path in sorted(paths, key=lambda p: (p.count("/"), p))[:MAX_LAKE_FILES]:
+    tree_paths = [t["path"] for t in (tree or {}).get("tree", [])
+                  if t.get("type") == "blob" and LAKE_FILE_RE.search(t["path"])]
+    direct = list(ROOT_LAKE_FILES) + sorted(set(hint_paths) - set(ROOT_LAKE_FILES))
+    rest = sorted(set(tree_paths) - set(direct), key=lambda p: (p.count("/"), p))
+    paths = [p for p in direct + rest if LAKE_FILE_RE.search(p) and "/.lake/" not in "/" + p]
+    # An empty repository (HTTP 409) has no tree; only truncation or the cap leaves files unread.
+    info["complete"] = not (tree and tree.get("truncated", False)) and len(paths) <= MAX_LAKE_FILES
+    paths = paths[:MAX_LAKE_FILES]
+    for path in paths if branch else []:
         kind = classify_file(gh.raw(full, branch, path), path)
         if kind:
             info["files"][path] = kind
@@ -311,8 +338,8 @@ def main():
     ap.add_argument("--skip-palomar", action="store_true")
     ap.add_argument("--candidates", help="extra 'owner/repo' lines to consider (seeding)")
     ap.add_argument("--skip-search", action="store_true", help="only recheck and process --candidates")
-    ap.add_argument("--query", default="hourly",
-                    help="'all', 'hourly' (the query for the current UTC hour), or an index into SEARCHES")
+    ap.add_argument("--query", default="next",
+                    help="'all', 'next' (the next query in the ledger's rotation), or an index into SEARCHES")
     args = ap.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -325,45 +352,55 @@ def main():
     repos = ledger.setdefault("repos", {})
     now = today()
 
-    candidates = set()
+    hint_paths = {}  # repo -> Lake file paths that code search matched
     search_failures = []
     if not args.skip_search:
         deadline = time.time() + SEARCH_BUDGET
+        rotation = ledger.get("search") or {}
         if args.query == "all":
-            queries = SEARCHES
-        elif args.query == "hourly":
-            queries = [SEARCHES[dt.datetime.now(dt.timezone.utc).hour % len(SEARCHES)]]
+            queries = [(i, 1) for i in range(len(SEARCHES))]
+        elif args.query == "next":
+            queries = [(rotation.get("next", 0) % len(SEARCHES), rotation.get("page", 1))]
         else:
-            queries = [SEARCHES[int(args.query)]]
-        for q in queries:
+            queries = [(int(args.query), 1)]
+        for i, first_page in queries:
+            q = SEARCHES[i]
             if time.time() > deadline:
                 log(f"warning: search budget spent; skipping {q!r}")
                 search_failures.append(q)
                 continue
-            try:
-                hits = gh.search_code(q)
-            except RuntimeError as e:
-                log(f"warning: {e}")
+            hits, next_page = gh.search_code(q, first_page)
+            log(f"{q}: {len(hits)} hits from page {first_page}"
+                + (f", stopped at page {next_page}" if next_page else ""))
+            for r, path in hits:
+                hint_paths.setdefault(r, set()).add(path)
+            if next_page:
                 search_failures.append(q)
-                continue
-            log(f"{q}: {len(hits)} hits")
-            candidates |= {r for r, _ in hits}
+            if args.query == "next":
+                ledger["search"] = ({"next": i, "page": next_page} if next_page
+                                    else {"next": (i + 1) % len(SEARCHES), "page": 1})
+    candidates = set(hint_paths)
     if args.candidates:
         candidates |= {l.strip() for l in Path(args.candidates).read_text().splitlines() if l.strip()}
+    rejected = ledger.setdefault("rejected", {})
+    # Rejections from the older inspection method are checked again, whether or not search finds
+    # the repository this run.
+    candidates |= {r for r, v in rejected.items()
+                   if v["reason"] == "no Lake file uses Tau Ceti" and v.get("method", 1) < INSPECT_METHOD}
     known_lower = {k.lower(): k for k in repos}
     candidates = {c for c in candidates if c.split("/")[0].lower() not in EXCLUDED_OWNERS}
 
     # Newly discovered repositories. Rejections are remembered so the same search hits do not
     # cost requests every day, and retried after RECHECK_DAYS in case the repository changes.
     stale_before = (dt.date.fromisoformat(now) - dt.timedelta(days=RECHECK_DAYS)).isoformat()
-    rejected = ledger.setdefault("rejected", {})
     rejected_lower = {k.lower(): v for k, v in rejected.items()}
     new = sorted(c for c in candidates if c.lower() not in known_lower)
     for repo in new:
         prior = rejected_lower.get(repo.lower())
-        if prior and prior["checked"] > stale_before:
+        if prior and prior["checked"] > stale_before and not (
+                prior["reason"] == "no Lake file uses Tau Ceti" and prior.get("method", 1) < INSPECT_METHOD):
             continue
-        info = inspect_repo(gh, repo)
+        info = inspect_repo(gh, repo, hint_paths.get(repo, ()))
         if info["gone"]:
             reason = "gone"
         elif info["fork"]:
@@ -372,14 +409,21 @@ def main():
             reason = "private"
         elif info["repo"].split("/")[0].lower() in EXCLUDED_OWNERS:
             reason = "project repository"
+        elif not info["kind"] and not info["complete"]:
+            # A truncated tree or the file cap may hide the Lake file that matched; do not remember
+            # a rejection, so the repository is inspected again the next time search finds it.
+            rejected.pop(repo, None)
+            log(f"inconclusive (truncated tree or too many Lake files, no Tau Ceti in {repo}'s root or search-hit Lake files)")
+            continue
         elif not info["kind"]:
             reason = "no Lake file uses Tau Ceti"
         else:
             reason = None
         if reason:
-            rejected[repo] = {"checked": now, "reason": reason}
+            rejected[repo] = {"checked": now, "reason": reason, "method": INSPECT_METHOD}
             continue
         if info["repo"] in repos:  # a renamed repository found under its old name
+            rejected.pop(repo, None)
             continue
         added = date_added(gh, info) or now
         repos[info["repo"]] = {
@@ -400,9 +444,15 @@ def main():
     for repo in list(repos):
         entry = repos[repo]
         checked = entry.get("dropped_checked", "") if entry["status"] == "dropped" else entry["last_confirmed"]
+        checked = max(checked, entry.get("inconclusive_checked", ""))
         if checked > stale_before:
             continue
-        info = inspect_repo(gh, repo)
+        info = inspect_repo(gh, repo, entry.get("files", {}).keys())
+        if not info["gone"] and not info.get("private") and not info["kind"] and not info["complete"]:
+            log(f"inconclusive recheck (truncated tree or too many Lake files): {repo}; keeping it")
+            entry["inconclusive_checked"] = now
+            continue
+        entry.pop("inconclusive_checked", None)
         if info["gone"] or info.get("private") or not info["kind"]:
             if entry["status"] != "dropped":
                 entry["status"] = "dropped"
